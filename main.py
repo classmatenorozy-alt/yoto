@@ -410,19 +410,27 @@ async def unmute(update: Update, context: ContextTypes.DEFAULT_TYPE):
         await msg.reply_text("❌ عملیات ناموفق بود؛ دسترسی ادمین ربات را بررسی کن.")
 
 
+def panel_keyboard():
+    return InlineKeyboardMarkup([
+        [InlineKeyboardButton("📊 داشبورد", callback_data="owner:dashboard")],
+        [InlineKeyboardButton("👥 گروه‌های ثبت‌شده", callback_data="owner:groups"),
+         InlineKeyboardButton("📚 امور آموزشی", callback_data="owner:education")],
+        [InlineKeyboardButton("🛡 مدیریت و تنظیمات", callback_data="owner:management"),
+         InlineKeyboardButton("🎂 تولدها و قرعه‌کشی", callback_data="owner:community")],
+        [InlineKeyboardButton("📣 پیام همگانی", callback_data="owner:broadcast_help"),
+         InlineKeyboardButton("⚙️ وضعیت ربات", callback_data="owner:status")],
+        [InlineKeyboardButton("📖 راهنمای دستورات", callback_data="owner:help")],
+    ])
+
+
 async def admin_panel(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if not await owner_only(update, context):
         return
-    keyboard = [
-        [InlineKeyboardButton("📊 آمار", callback_data="owner:stats"),
-         InlineKeyboardButton("📣 پیام همگانی", callback_data="owner:broadcast_help")],
-        [InlineKeyboardButton("📚 راهنمای دستورات", callback_data="owner:help"),
-         InlineKeyboardButton("⚙️ وضعیت", callback_data="owner:status")]
-    ]
     await update.effective_message.reply_text(
-        "👑 <b>پنل مالک ClassMate</b>\nاز دکمه‌های زیر استفاده کن.",
-        reply_markup=InlineKeyboardMarkup(keyboard),
-        parse_mode=ParseMode.HTML
+        "👑 پنل مدیریت ClassMate\n\n"
+        "تمام بخش‌های این پنل فقط برای مالک اصلی ربات در دسترس هستند.\n"
+        "برای شروع یکی از بخش‌ها را انتخاب کن:",
+        reply_markup=panel_keyboard()
     )
 
 
@@ -430,18 +438,171 @@ async def panel_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
     q = update.callback_query
     await q.answer()
     if not is_owner(q.from_user.id):
-        return await q.edit_message_text("⛔ دسترسی ندارید.")
-    if q.data == "owner:stats":
+        return await q.edit_message_text("⛔ این پنل فقط برای مالک اصلی ربات است.")
+
+    data = q.data
+    if data == "owner:home":
+        return await q.edit_message_text(
+            "👑 پنل مدیریت ClassMate\n\nیک بخش را انتخاب کن:",
+            reply_markup=panel_keyboard()
+        )
+
+    if data == "owner:dashboard":
         with db() as c:
             groups = c.execute("SELECT COUNT(DISTINCT chat_id) n FROM stats").fetchone()["n"]
             users = c.execute("SELECT COUNT(DISTINCT user_id) n FROM stats").fetchone()["n"]
-        return await q.edit_message_text(f"📊 آمار\nگروه‌های دارای فعالیت: {groups}\nکاربران ثبت‌شده: {users}")
-    if q.data == "owner:broadcast_help":
-        return await q.edit_message_text("برای ارسال پیام همگانی:\n/broadcast متن پیام\nپیام فقط به گروه‌هایی ارسال می‌شود که ربات در آن‌ها فعالیت ثبت کرده باشد.")
-    if q.data == "owner:help":
-        return await q.edit_message_text(help_text(), parse_mode=ParseMode.HTML)
-    if q.data == "owner:status":
-        return await q.edit_message_text("✅ ربات فعال است.\nذخیره‌سازی: SQLite\nزمان‌بندی: فعال")
+            messages = c.execute("SELECT COALESCE(SUM(messages),0) n FROM stats").fetchone()["n"]
+            homework_count = c.execute("SELECT COUNT(*) n FROM homework").fetchone()["n"]
+            exam_count = c.execute("SELECT COUNT(*) n FROM exams").fetchone()["n"]
+        text = (
+            "📊 داشبورد ClassMate\n\n"
+            f"👥 گروه‌های دارای فعالیت: {groups}\n"
+            f"🙋 کاربران ثبت‌شده: {users}\n"
+            f"💬 پیام‌های ثبت‌شده: {messages}\n"
+            f"📚 تکالیف ثبت‌شده: {homework_count}\n"
+            f"📝 امتحانات ثبت‌شده: {exam_count}\n\n"
+            "توجه: آمار پیام‌ها از زمان فعال‌شدن قابلیت ثبت آمار محاسبه می‌شود."
+        )
+        return await q.edit_message_text(text, reply_markup=InlineKeyboardMarkup([
+            [InlineKeyboardButton("🔄 به‌روزرسانی", callback_data="owner:dashboard")],
+            [InlineKeyboardButton("🔙 منوی اصلی", callback_data="owner:home")]
+        ]))
+
+    if data == "owner:groups":
+        with db() as c:
+            rows = c.execute("SELECT DISTINCT chat_id FROM stats ORDER BY chat_id DESC LIMIT 30").fetchall()
+        if not rows:
+            text = "👥 هنوز گروهی در آمار ربات ثبت نشده است.\nبرای ثبت گروه، ربات باید در آن گروه پیام دریافت کند."
+            keyboard = [[InlineKeyboardButton("🔙 منوی اصلی", callback_data="owner:home")]]
+        else:
+            text = "👥 گروه‌های دارای فعالیت\nیک گروه را برای مشاهده اطلاعات انتخاب کن:"
+            keyboard = []
+            for row in rows:
+                chat_id = row["chat_id"]
+                try:
+                    chat = await context.bot.get_chat(chat_id)
+                    title = chat.title or str(chat_id)
+                except Exception:
+                    title = f"گروه {chat_id}"
+                keyboard.append([InlineKeyboardButton(title[:45], callback_data=f"owner:group:{chat_id}")])
+            keyboard.append([InlineKeyboardButton("🔙 منوی اصلی", callback_data="owner:home")])
+        return await q.edit_message_text(text, reply_markup=InlineKeyboardMarkup(keyboard))
+
+    if data.startswith("owner:group:"):
+        try:
+            chat_id = int(data.rsplit(":", 1)[1])
+        except ValueError:
+            return await q.edit_message_text("شناسه گروه معتبر نیست.", reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("🔙 گروه‌ها", callback_data="owner:groups")]]))
+        with db() as c:
+            members = c.execute("SELECT COUNT(*) n FROM stats WHERE chat_id=?", (chat_id,)).fetchone()["n"]
+            messages = c.execute("SELECT COALESCE(SUM(messages),0) n FROM stats WHERE chat_id=?", (chat_id,)).fetchone()["n"]
+            hw = c.execute("SELECT COUNT(*) n FROM homework WHERE chat_id=?", (chat_id,)).fetchone()["n"]
+            exams_count = c.execute("SELECT COUNT(*) n FROM exams WHERE chat_id=?", (chat_id,)).fetchone()["n"]
+            warnings_count = c.execute("SELECT COUNT(*) n FROM warnings WHERE chat_id=?", (chat_id,)).fetchone()["n"]
+        try:
+            chat = await context.bot.get_chat(chat_id)
+            title = chat.title or str(chat_id)
+        except Exception:
+            title = str(chat_id)
+        text = (f"👥 اطلاعات گروه: {title}\nشناسه: {chat_id}\n\n"
+                f"🙋 کاربران ثبت‌شده: {members}\n💬 پیام‌ها: {messages}\n"
+                f"📚 تکالیف: {hw}\n📝 امتحانات: {exams_count}\n⚠️ کاربران دارای اخطار: {warnings_count}\n\n"
+                "برای تغییر قوانین و پیام خوش‌آمد، از دستورات مدیریتی داخل همان گروه استفاده کن.")
+        return await q.edit_message_text(text, reply_markup=InlineKeyboardMarkup([
+            [InlineKeyboardButton("📚 تکالیف گروه", callback_data=f"owner:group_homework:{chat_id}"),
+             InlineKeyboardButton("📝 امتحانات گروه", callback_data=f"owner:group_exams:{chat_id}")],
+            [InlineKeyboardButton("🔙 فهرست گروه‌ها", callback_data="owner:groups")],
+            [InlineKeyboardButton("🏠 منوی اصلی", callback_data="owner:home")]
+        ]))
+
+    if data.startswith("owner:group_homework:") or data.startswith("owner:group_exams:"):
+        kind, chat_id_text = data.split(":")[1], data.rsplit(":", 1)[1]
+        try:
+            chat_id = int(chat_id_text)
+        except ValueError:
+            return await q.edit_message_text("شناسه گروه معتبر نیست.")
+        table = "homework" if kind == "group_homework" else "exams"
+        date_col = "due_date" if table == "homework" else "exam_date"
+        with db() as c:
+            rows = c.execute(f"SELECT * FROM {table} WHERE chat_id=? ORDER BY {date_col} LIMIT 15", (chat_id,)).fetchall()
+        heading = "📚 تکالیف گروه" if table == "homework" else "📝 امتحانات گروه"
+        if not rows:
+            body = "موردی برای نمایش ثبت نشده است."
+        elif table == "homework":
+            body = "\n\n".join(f"#{r['id']} | {r['subject']}\n{r['description']}\n📅 {r['due_date']}" for r in rows)
+        else:
+            body = "\n\n".join(f"#{r['id']} | {r['subject']}\n📅 {r['exam_date']}\n{r['details']}" for r in rows)
+        return await q.edit_message_text(f"{heading}\nگروه: {chat_id}\n\n{body}", reply_markup=InlineKeyboardMarkup([
+            [InlineKeyboardButton("🔙 اطلاعات گروه", callback_data=f"owner:group:{chat_id}")],
+            [InlineKeyboardButton("🏠 منوی اصلی", callback_data="owner:home")]
+        ]))
+
+    if data == "owner:education":
+        with db() as c:
+            hw = c.execute("SELECT COUNT(*) n FROM homework").fetchone()["n"]
+            exams_count = c.execute("SELECT COUNT(*) n FROM exams").fetchone()["n"]
+            upcoming_hw = c.execute("SELECT COUNT(*) n FROM homework WHERE due_date>=?", (date.today().isoformat(),)).fetchone()["n"]
+            upcoming_exams = c.execute("SELECT COUNT(*) n FROM exams WHERE exam_date>=?", (date.today().isoformat(),)).fetchone()["n"]
+        text = ("📚 امور آموزشی\n\n" f"کل تکالیف: {hw} | پیش‌رو: {upcoming_hw}\n"
+                f"کل امتحانات: {exams_count} | پیش‌رو: {upcoming_exams}\n\n"
+                "برای ثبت مورد جدید از دستورات /addhomework و /addexam در گروه استفاده کن.")
+        return await q.edit_message_text(text, reply_markup=InlineKeyboardMarkup([
+            [InlineKeyboardButton("👥 انتخاب گروه", callback_data="owner:groups")],
+            [InlineKeyboardButton("🔙 منوی اصلی", callback_data="owner:home")]
+        ]))
+
+    if data == "owner:management":
+        text = ("🛡 مدیریت و تنظیمات\n\n"
+                "دستورات مدیریتی موجود: /setrules ، /setwelcome ، /warn ، /mute و /unmute\n\n"
+                "این دستورات باید در گروه هدف اجرا شوند. این پنل فقط در اختیار مالک ربات است؛ مجوزهای مدیران گروه برای دستورات گروهی همچنان طبق وضعیت ادمین تلگرام بررسی می‌شود.")
+        return await q.edit_message_text(text, reply_markup=InlineKeyboardMarkup([
+            [InlineKeyboardButton("👥 گروه‌ها", callback_data="owner:groups")],
+            [InlineKeyboardButton("🔙 منوی اصلی", callback_data="owner:home")]
+        ]))
+
+    if data == "owner:community":
+        with db() as c:
+            birthdays = c.execute("SELECT COUNT(*) n FROM birthdays").fetchone()["n"]
+            warned = c.execute("SELECT COUNT(*) n FROM warnings WHERE count>0").fetchone()["n"]
+        text = ("🎂 تولدها و قرعه‌کشی\n\n" f"تولدهای ثبت‌شده: {birthdays}\n"
+                f"کاربران دارای اخطار: {warned}\n\n"
+                "قرعه‌کشی با دستور /lottery تعداد_برنده در گروه اجرا می‌شود. شرکت‌کنندگان فعلی بر اساس آمار ذخیره‌شده انتخاب می‌شوند.")
+        return await q.edit_message_text(text, reply_markup=InlineKeyboardMarkup([
+            [InlineKeyboardButton("👥 گروه‌ها", callback_data="owner:groups")],
+            [InlineKeyboardButton("🔙 منوی اصلی", callback_data="owner:home")]
+        ]))
+
+    if data == "owner:broadcast_help":
+        return await q.edit_message_text(
+            "📣 ارسال پیام همگانی\n\nبرای ارسال پیام به گروه‌هایی که در آمار ثبت شده‌اند، دستور زیر را بفرست:\n/broadcast متن پیام\n\nقبل از ارسال، متن را بررسی کن؛ این پیام برای همه گروه‌های ثبت‌شده فرستاده می‌شود.",
+            reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("🔙 منوی اصلی", callback_data="owner:home")]])
+        )
+
+    if data == "owner:help":
+        return await q.edit_message_text(help_text(), parse_mode=ParseMode.HTML,
+            reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("🔙 منوی اصلی", callback_data="owner:home")]]))
+
+    if data == "owner:status":
+        db_ok = True
+        try:
+            with db() as c:
+                c.execute("SELECT 1").fetchone()
+        except Exception:
+            db_ok = False
+        job_queue = context.application.job_queue is not None
+        text = ("⚙️ وضعیت ربات\n\n"
+                f"پایگاه داده SQLite: {'✅ در دسترس' if db_ok else '❌ خطا'}\n"
+                f"زمان‌بندی یادآورها: {'✅ فعال' if job_queue else '⚠️ غیرفعال (JobQueue نصب نیست)'}\n"
+                f"منطقه زمانی: {TIMEZONE}\n"
+                f"شناسه مالک تنظیم‌شده: {'✅' if OWNER_ID > 0 else '❌'}")
+        return await q.edit_message_text(text, reply_markup=InlineKeyboardMarkup([
+            [InlineKeyboardButton("🔄 به‌روزرسانی", callback_data="owner:status")],
+            [InlineKeyboardButton("🔙 منوی اصلی", callback_data="owner:home")]
+        ]))
+
+    return await q.edit_message_text("این گزینه شناخته نشد.", reply_markup=InlineKeyboardMarkup([
+        [InlineKeyboardButton("🔙 منوی اصلی", callback_data="owner:home")]
+    ]))
 
 
 async def broadcast(update: Update, context: ContextTypes.DEFAULT_TYPE):
